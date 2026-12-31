@@ -86,13 +86,36 @@ attempts within a rolling 10-minute window.
 -   Fourth and subsequent attempts within the window are blocked.
 -   Temporary blocking duration: 30 minutes.
 
-  Attempts within 10 minutes   Decision
-  ---------------------------- ----------
-  1st attempt                  ALLOW
-  2nd attempt                  ALLOW
-  3rd attempt                  ALLOW
-  4th attempt                  BLOCK
-  Subsequent attempts          BLOCK
+
+## Call Frequency Detection – Test Results
+
+The system monitors incoming call attempts within a rolling 10-minute window.
+
+| Call Attempt | Decision |
+|---|---|
+| 1st attempt | ALLOW |
+| 2nd attempt | ALLOW |
+| 3rd attempt | ALLOW |
+| 4th attempt | BLOCK |
+| Subsequent attempts | BLOCK |
+
+### Blocking Logic
+
+- The first three call attempts within 10 minutes are allowed.
+- Starting from the fourth attempt, the caller is blocked.
+- A temporary block is created for 30 minutes.
+- Further attempts during the active temporary block are blocked.
+- After the temporary block expires, the caller can attempt to call again, subject to frequency checks.
+
+### Block Reasons
+
+| Condition | Decision | Reason |
+|---|---|---|
+| Caller is not blocked and is within the threshold | ALLOW | NORMAL_CALL |
+| Caller exists in the permanent block list | BLOCK | PERMANENTLY_BLOCKED |
+| Caller has an active temporary block | BLOCK | TEMPORARILY_BLOCKED |
+| Caller exceeds the 10-minute frequency threshold | BLOCK | FREQUENCY_THRESHOLD |
+
 
 ### DynamoDB Data Model
 
