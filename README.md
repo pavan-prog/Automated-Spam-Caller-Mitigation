@@ -525,21 +525,33 @@ Test scenarios included:
 -   Existing caller block checks.
 -   DynamoDB record verification.
 
-### Phase 2
 
-Published multiple simulated CTR records to Kinesis and verified their
-processing results in DynamoDB.
+## Phase 2 – Testing Results
 
-  Contact ID       Total Duration   Connected Duration Disconnect Reason
-  -------------- ---------------- -------------------- ---------------------
-  CONTACT-1001            125 sec              120 sec CUSTOMER_DISCONNECT
-  CONTACT-2001            125 sec              120 sec CUSTOMER_DISCONNECT
-  CONTACT-3001            125 sec              120 sec CUSTOMER_DISCONNECT
-  CONTACT-4001            195 sec              180 sec CUSTOMER_DISCONNECT
-  CONTACT-5001            125 sec              120 sec CUSTOMER_DISCONNECT
+Published multiple simulated Contact Trace Records (CTRs) to Amazon Kinesis Data Streams and verified that the Lambda function processed the records and stored the call analytics in DynamoDB.
 
-All five records were successfully verified in the DynamoDB analytics
-table.
+### DynamoDB Results
+
+The following results were retrieved from the `CallAnalytics` DynamoDB table.
+
+| Contact ID | Total Duration | Connected Duration | Disconnect Reason |
+|---|---:|---:|---|
+| CONTACT-1001 | 125 sec | 120 sec | CUSTOMER_DISCONNECT |
+| CONTACT-2001 | 125 sec | 120 sec | CUSTOMER_DISCONNECT |
+| CONTACT-3001 | 125 sec | 120 sec | CUSTOMER_DISCONNECT |
+| CONTACT-4001 | 195 sec | 180 sec | CUSTOMER_DISCONNECT |
+| CONTACT-5001 | 125 sec | 120 sec | CUSTOMER_DISCONNECT |
+
+### Verification
+
+- Successfully published 5 simulated CTR records to Kinesis.
+- Verified that the Lambda function decoded and processed the Kinesis records.
+- Confirmed that total and connected call durations were calculated.
+- Verified that the processed analytics were stored in DynamoDB.
+- Confirmed that the disconnect reason was recorded for all 5 contacts.
+
+**Result:** All 5 test records were successfully processed and verified in DynamoDB.
+
 
 **Note:** The included `send_kinesis_test.py` script submits two sample
 records (`CONTACT-3001` and `CONTACT-4001`) per execution. The
@@ -587,36 +599,6 @@ validated using Python-generated CTR records.
 Future integration will connect the spam detection workflow to Amazon
 Connect Contact Flows and configure native CTR streaming into Kinesis.
 
-------------------------------------------------------------------------
-
-## Repository Structure
-
-``` text
-automated-spam-caller-mitigation/
-│
-├── README.md
-│
-├── phase-1-spam-detection/
-│   ├── lambda/
-│   │   └── spam_detection.py
-│   ├── dynamodb-schema.md
-│   └── testing.md
-│
-├── phase-2-call-analytics/
-│   ├── lambda/
-│   │   └── ctr_duration_analyzer.py
-│   ├── producer/
-│   │   └── send_kinesis_test.py
-│   ├── dynamodb-schema.md
-│   └── testing.md
-│
-├── architecture/
-│   └── architecture.png
-│
-└── screenshots/
-    ├── phase-1/
-    └── phase-2/
-```
 
 ------------------------------------------------------------------------
 
@@ -624,9 +606,9 @@ automated-spam-caller-mitigation/
 
 After completing the implementation and testing:
 
--   Disabled the Kinesis Lambda event source mapping.
--   Deleted the Kinesis Data Stream to avoid ongoing stream charges.
--   Retained the Lambda functions and DynamoDB tables for future
+-   Disable the Kinesis Lambda event source mapping.
+-   Delete the Kinesis Data Stream to avoid ongoing stream charges.
+-   Retain the Lambda functions and DynamoDB tables for future
     reference.
 
 Other retained resources may have separate charges and should be
