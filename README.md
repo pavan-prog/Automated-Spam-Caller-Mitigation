@@ -16,54 +16,81 @@ This solution addresses these challenges through three capabilities:
 2. **Call Analytics:** Processes CTR records through Kinesis and Lambda to calculate call durations and capture disconnect information.
 3. **Supervisor Workspace:** Provides a centralized dashboard to monitor blocked callers, review call analytics, and manage permanent blocking decisions.
 
----
-
 ## Architecture
 
 ```mermaid
-flowchart TB
+flowchart LR
 
-    subgraph P1["Phase 1 - Spam Detection"]
+    %% PHASE 1 - SPAM CALLER DETECTION
+    subgraph P1["Phase 1 - Spam Caller Detection"]
+        direction TB
+
         A["Incoming Caller Request"]
         B["SpamCallDetection Lambda"]
+
         C[("CallAttempts")]
-        D[("TemporaryBlocks<br/>(1-hour expiry<br/>Cumulative block counter)")]
-        E[("BlockedCallers<br/>(Permanent blocks)")]
-        
+        D[("TemporaryBlocks<br/>1-hour expiry<br/>Cumulative block counter")]
+        E[("BlockedCallers<br/>Permanent blocks")]
+
+        F{"Blocking Decision"}
+        G["ALLOW"]
+        H["BLOCK"]
+
         A --> B
         B <--> C
         B <--> D
-        B --> E
-        B --> F["ALLOW / BLOCK Response"]
+        B <--> E
+        B --> F
+
+        F -->|Allowed| G
+        F -->|Blocked| H
     end
 
+    %% PHASE 2 - CALL ANALYTICS
     subgraph P2["Phase 2 - Call Analytics"]
-        G["CTR Records"]
-        H["Kinesis Data Streams"]
-        I["CTRDurationAnalyzer Lambda"]
-        J[("CallAnalytics")]
+        direction TB
 
-        G --> H --> I --> J
-    end
+        I["CTR Records"]
+        J["Kinesis Data Streams"]
+        K["CTRDurationAnalyzer Lambda"]
+        L[("CallAnalytics")]
 
-    subgraph P3["Phase 3 - Supervisor Workspace"]
-        K["Supervisor Dashboard"]
-        L["Blocked Caller Details"]
-        M["Call Duration Analytics"]
-        N["Keep Blocked / Unblock"]
-
+        I --> J
+        J --> K
         K --> L
-        K --> M
-        L --> N
     end
 
-    C --> K
-    D --> K
-    E --> K
-    J --> K
-    N --> E
-    N --> D
+    %% PHASE 3 - SUPERVISOR WORKSPACE
+    subgraph P3["Phase 3 - Supervisor Workspace"]
+        direction TB
+
+        M["Supervisor Dashboard"]
+
+        N["Blocked Caller Details"]
+        O["Call Duration Analytics"]
+
+        P{"Supervisor Action"}
+        Q["Keep Blocked"]
+        R["Unblock Caller"]
+
+        M --> N
+        M --> O
+        N --> P
+        P --> Q
+        P --> R
+    end
+
+    %% DATA FLOW TO SUPERVISOR DASHBOARD
+    D --> N
+    E --> N
+    L --> O
+
+    %% SUPERVISOR ACTIONS
+    Q --> E
+    R --> E
+    R --> D
 ```
+
 
 ### Architecture Overview
 
