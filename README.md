@@ -1,104 +1,85 @@
 # Automated Spam Caller Mitigation
 
-An AWS serverless solution designed to detect and mitigate repeated spam call attempts through caller-frequency analysis, temporary blocking, and automatic permanent blocking.
+An AWS serverless solution that detects repeated spam call attempts, applies temporary blocking, and automatically permanently blocks repeat offenders.
 
-The solution also processes Call Trace Records (CTRs) using Amazon Kinesis Data Streams and AWS Lambda to generate call-duration analytics and persist the results in DynamoDB.
-
-A Supervisor Workspace Dashboard provides visibility into permanently blocked callers and call analytics, allowing supervisors to review caller activity and manage permanent blocking decisions.
+The solution also processes Call Trace Records (CTRs) through Amazon Kinesis Data Streams and AWS Lambda to generate call-duration analytics. A Supervisor Workspace Dashboard provides centralized visibility into blocked callers and call analytics, allowing supervisors to review and manage permanent blocking decisions.
 
 ## Problem Statement
 
-Repeated calls from the same phone number can lead to call abuse, unnecessary system activity, increased agent workload, and inefficient contact centre operations.
+Repeated calls from the same phone number can cause unnecessary system activity, increase agent workload, and affect contact centre efficiency.
 
-Traditional call handling systems may process repeated attempts without considering recent caller frequency or historical blocking behaviour.
+Additionally, raw call records require processing to extract useful metrics such as call duration and disconnect reasons.
 
-Additionally, without structured call analytics, understanding call duration and disconnect patterns can require manual investigation.
+This solution addresses these challenges through three capabilities:
 
-This project addresses these problems through three integrated capabilities:
+1. **Spam Detection:** Identifies repeated callers using a rolling 10-minute frequency window and applies temporary or permanent blocking.
+2. **Call Analytics:** Processes CTR records through Kinesis and Lambda to calculate call durations and capture disconnect information.
+3. **Supervisor Workspace:** Provides a centralized dashboard to monitor blocked callers, review call analytics, and manage permanent blocking decisions.
 
-1. **Spam Caller Detection and Mitigation:** Identifies callers exceeding a defined call-frequency threshold and applies temporary blocking.
-2. **Call Analytics Processing:** Processes CTR records through Kinesis and Lambda to calculate call durations and capture disconnect information.
-3. **Supervisor Monitoring and Block Management:** Provides a centralized workspace dashboard to review permanently blocked callers, monitor call analytics, and manage caller restrictions.
+---
 
 ## Architecture
 
 ```mermaid
 flowchart TB
 
-    subgraph P1["Phase 1 - Spam Caller Detection and Mitigation"]
+    subgraph P1["Phase 1 - Spam Detection"]
         A["Incoming Caller Request"]
         B["SpamCallDetection Lambda"]
-
-        C[("DynamoDB<br/>CallAttempts")]
-        D[("DynamoDB<br/>TemporaryBlocks<br/>TTL: 1 Hour")]
-        E[("DynamoDB<br/>CallerBlockStats<br/>Daily Block Counter")]
-        F[("DynamoDB<br/>BlockedCallers")]
-
-        G["ALLOW / BLOCK Decision"]
-
+        C[("CallAttempts")]
+        D[("TemporaryBlocks<br/>1-hour expiry<br/>Cumulative block counter")]
+        E[("BlockedCallers<br/>Permanent blocks")]
+        
         A --> B
         B <--> C
         B <--> D
-        B <--> E
-        B --> F
-        B --> G
+        B --> E
+        B --> F["ALLOW / BLOCK Response"]
     end
 
     subgraph P2["Phase 2 - Call Analytics"]
-        H["CTR Records"]
-        I["Amazon Kinesis Data Streams"]
-        J["CTRDurationAnalyzer Lambda"]
-        K[("DynamoDB<br/>CallAnalytics")]
+        G["CTR Records"]
+        H["Kinesis Data Streams"]
+        I["CTRDurationAnalyzer Lambda"]
+        J[("CallAnalytics")]
 
-        H --> I
-        I --> J
-        J --> K
+        G --> H --> I --> J
     end
 
     subgraph P3["Phase 3 - Supervisor Workspace"]
-        L["Supervisor Workspace Dashboard"]
-        M["Permanently Blocked Caller View"]
-        N["Call Duration Analytics View"]
-        O["Caller Block Management"]
-        P["Unblock / Keep Blocked"]
+        K["Supervisor Dashboard"]
+        L["Blocked Caller Details"]
+        M["Call Duration Analytics"]
+        N["Keep Blocked / Unblock"]
 
-        L --> M
+        K --> L
+        K --> M
         L --> N
-        L --> O
-        O --> P
     end
 
-    F --> M
-    E --> M
-    C --> M
-    K --> N
-
-    P --> F
+    C --> K
+    D --> K
+    E --> K
+    J --> K
+    N --> E
+    N --> D
 ```
 
-**Architecture overview:**
+### Architecture Overview
 
-- Phase 1 evaluates caller frequency, manages temporary restrictions, and automatically creates permanent blocks.
-- Phase 2 independently processes CTR records and generates call analytics.
-- Phase 3 consolidates blocking information and call analytics into a supervisor-facing workspace.
+- **Phase 1:** Evaluates incoming caller requests, tracks call frequency, and manages temporary and permanent blocking.
+- **Phase 2:** Processes CTR records through Kinesis and Lambda to generate call-duration analytics.
+- **Phase 3:** Consolidates blocking information and call analytics into a supervisor-facing dashboard.
 
-The supervisor dashboard provides visibility into the data produced by the first two phases and supports permanent block management.
+The three phases use DynamoDB as their shared data layer.
 
 ---
 
 # Phase 1: Spam Caller Detection and Mitigation
 
-## Problem
+## Detection Strategy
 
-Repeated call attempts from the same caller within a short period can contribute to unnecessary traffic and consume contact centre resources.
-
-## Solution
-
-Implemented a caller-frequency detection mechanism using AWS Lambda and DynamoDB.
-
-The system maintains caller attempt history and evaluates the number of attempts within a rolling 10-minute window.
-
-### Detection Strategy
+The system maintains caller attempt history in DynamoDB and evaluates incoming calls using a rolling 10-minute window.
 
 | Configuration | Value |
 |---|---|
@@ -106,10 +87,10 @@ The system maintains caller attempt history and evaluates the number of attempts
 | Evaluation window | 10 minutes |
 | Blocking threshold | 4th attempt |
 | Temporary block duration | 1 hour |
-| Daily temporary-block limit | 3 |
-| Permanent block trigger | 3 temporary blocks in one UTC calendar day |
+| Permanent block threshold | 3 temporary-block events |
+| Counter reset | Supervisor-initiated unblock |
 
-### Call Frequency Detection – Test Results
+### Call Frequency Detection
 
 | Call Attempt | Decision |
 |---|---|
@@ -119,36 +100,29 @@ The system maintains caller attempt history and evaluates the number of attempts
 | 4th attempt | BLOCK |
 | Subsequent attempts during active block | BLOCK |
 
-### Blocking Logic
+## Temporary and Permanent Blocking Logic
 
-1. The first three call attempts within 10 minutes are allowed.
-2. Starting from the fourth attempt, the caller is temporarily blocked.
-3. A temporary block is created for one hour.
-4. Each newly triggered temporary block increments the caller's daily temporary-block count.
-5. If the caller reaches three temporary-block events within the same day, the caller is permanently blocked.
-6. Attempts from permanently blocked callers are always rejected.
-7. Supervisors can review permanent blocks and manually unblock callers through the workspace dashboard.
+1. The first three attempts within 10 minutes are allowed.
+2. The fourth attempt triggers a temporary block.
+3. The caller is blocked for one hour.
+4. Each newly triggered temporary block increments `temporaryBlockCount` in the `TemporaryBlocks` table.
+5. After one hour, the caller can attempt again and undergo frequency evaluation.
+6. When the counter reaches three, the caller is added to `BlockedCallers`.
+7. Permanently blocked callers remain blocked until a supervisor manually unblocks them.
 
-**Example:**
+### Blocking Example
 
-| Temporary-block event | Daily count | Result |
+| Temporary-block event | Counter | Action |
 |---|---:|---|
-| First temporary block | 1 | BLOCK for 1 hour |
-| Second temporary block | 2 | BLOCK for 1 hour |
-| Third temporary block | 3 | PERMANENT BLOCK |
+| First occurrence | 1 | Temporary block – 1 hour |
+| Second occurrence | 2 | Temporary block – 1 hour |
+| Third occurrence | 3 | Permanent block |
 
-The daily counter is maintained independently of the temporary-block expiry record.
-
-### Block Reasons
-
-| Condition | Decision | Reason |
-|---|---|---|
-| Caller is within the allowed threshold | ALLOW | NORMAL_CALL |
-| Caller exists in the permanent block list | BLOCK | PERMANENTLY_BLOCKED |
-| Caller has an active temporary block | BLOCK | TEMPORARILY_BLOCKED |
-| Caller exceeds the 10-minute frequency threshold | BLOCK | FREQUENCY_THRESHOLD |
+**Important:** The counter accumulates across days. It does not reset automatically after one hour or at midnight. It resets only when a supervisor explicitly unblocks the caller.
 
 ## DynamoDB Data Model
+
+The solution uses four DynamoDB tables.
 
 ### 1. CallAttempts
 
@@ -156,78 +130,71 @@ Stores individual caller attempt records.
 
 | Attribute | Type | Purpose |
 |---|---|---|
-| callerNumber | String (PK) | Identifies the caller |
-| callTimestamp | String (SK) | Records attempt timestamp |
-| contactId | String | Identifies the contact |
-| decision | String | ALLOW or BLOCK |
+| `callerNumber` | String (PK) | Identifies the caller |
+| `callTimestamp` | String (SK) | Records attempt timestamp |
+| `contactId` | String | Identifies the contact |
+| `decision` | String | ALLOW or BLOCK |
 
-The caller number is the partition key, while the timestamp is the sort key to support time-based queries.
+The caller number is the partition key, while the timestamp is the sort key, enabling time-based queries.
 
 ### 2. TemporaryBlocks
 
-Maintains active temporary caller restrictions.
+Maintains temporary blocking information and the cumulative temporary-block counter.
 
 | Attribute | Type | Purpose |
 |---|---|---|
-| callerNumber | String (PK) | Identifies the caller |
-| expiresAt | Number | Unix timestamp of block expiry |
-| reason | String | Reason for temporary blocking |
+| `callerNumber` | String (PK) | Identifies the caller |
+| `expiresAt` | Number | Temporary block expiry timestamp |
+| `temporaryBlockCount` | Number | Cumulative temporary-block count |
+| `reason` | String | Blocking reason |
 
-DynamoDB TTL is configured using `expiresAt`.
+**Configuration:**
 
-The expiry duration is 3,600 seconds (1 hour).
+- Temporary block duration: 3,600 seconds (1 hour).
+- `expiresAt` is checked by Lambda to determine whether a block is active.
+- DynamoDB TTL is disabled for this table.
+- Expired records are retained so the counter is preserved for future blocking events.
 
-The Lambda function also checks the expiry timestamp before treating a caller as temporarily blocked, because DynamoDB TTL deletion is asynchronous.
-
-### 3. CallerBlockStats
-
-Maintains the number of temporary blocks triggered for each caller per day.
-
-| Attribute | Type | Purpose |
-|---|---|---|
-| callerNumber | String (PK) | Identifies the caller |
-| blockDate | String (SK) | UTC calendar date |
-| temporaryBlockCount | Number | Daily temporary-block count |
-
-This table is persistent and does not use the temporary-block TTL.
-
-The counter is updated atomically whenever a new frequency-threshold event creates a temporary block.
-
-When the counter reaches three, the caller is added to `BlockedCallers`.
-
-### 4. BlockedCallers
+### 3. BlockedCallers
 
 Maintains permanently blocked caller information.
 
 | Attribute | Type | Purpose |
 |---|---|---|
-| callerNumber | String (PK) | Identifies the permanently blocked caller |
-| reason | String | Reason for permanent blocking |
-| blockedAt | String | Permanent block timestamp |
-| dailyBlockCount | Number | Temporary blocks that triggered permanent blocking |
+| `callerNumber` | String (PK) | Identifies the caller |
+| `reason` | String | Reason for permanent blocking |
+| `blockedAt` | String | Permanent block timestamp |
+| `temporaryBlockCount` | Number | Count that triggered permanent blocking |
 
 Permanent block records remain until a supervisor manually unblocks the caller.
 
-## Processing Flow
+### 4. CallAnalytics
 
-1. Receive caller details.
-2. Check the permanent block list.
-3. Check whether an active temporary block exists.
-4. Query previous attempts within the rolling 10-minute window.
-5. Evaluate caller frequency.
-6. If the threshold is exceeded, increment the daily temporary-block counter.
-7. If the daily counter reaches three, create a permanent block.
-8. Otherwise, create a temporary block with a one-hour expiry.
-9. Return an ALLOW or BLOCK decision.
-10. Record the current attempt in DynamoDB.
+Stores processed CTR analytics.
+
+| Attribute | Type | Purpose |
+|---|---|---|
+| `contactId` | String (PK) | Unique contact identifier |
+| `totalDurationSeconds` | Number | Total call duration |
+| `connectedDurationSeconds` | Number | Connected duration |
+| `disconnectReason` | String | Call disconnect reason |
+
+---
 
 ## Lambda Function: `SpamCallDetection`
 
-The Lambda function checks permanent and temporary blocks before evaluating recent caller frequency.
+The Lambda function performs the following operations:
 
-When three previous attempts are found within the rolling 10-minute window, the current attempt triggers a temporary-block event.
+1. Checks whether the caller is permanently blocked.
+2. Checks whether an active temporary block exists.
+3. Queries previous ALLOW attempts within the last 10 minutes.
+4. Evaluates caller frequency.
+5. If the threshold is exceeded, increments `temporaryBlockCount`.
+6. Creates or updates the one-hour temporary block.
+7. Permanently blocks the caller when the counter reaches three.
+8. Records the current attempt and returns the decision.
 
-The daily counter is incremented atomically. On the third temporary-block event, the caller is permanently blocked.
+### Lambda Implementation
 
 ```python
 import json
@@ -235,13 +202,53 @@ import boto3
 import time
 from datetime import datetime, timezone, timedelta
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
 dynamodb = boto3.resource("dynamodb")
 
 attempts_table = dynamodb.Table("CallAttempts")
-blocked_table = dynamodb.Table("BlockedCallers")
 temporary_table = dynamodb.Table("TemporaryBlocks")
-stats_table = dynamodb.Table("CallerBlockStats")
+blocked_table = dynamodb.Table("BlockedCallers")
+
+
+def count_previous_allowed_calls(
+    caller_number,
+    start_time,
+    end_time
+):
+
+    count = 0
+    last_key = None
+
+    while True:
+
+        params = {
+            "KeyConditionExpression": (
+                Key("callerNumber").eq(caller_number)
+                & Key("callTimestamp").between(
+                    start_time,
+                    end_time
+                )
+            ),
+            "ScanIndexForward": False
+        }
+
+        if last_key:
+            params["ExclusiveStartKey"] = last_key
+
+        response = attempts_table.query(**params)
+
+        count += sum(
+            1 for item in response["Items"]
+            if item.get("decision") == "ALLOW"
+        )
+
+        last_key = response.get("LastEvaluatedKey")
+
+        if not last_key:
+            break
+
+    return count
 
 
 def lambda_handler(event, context):
@@ -250,9 +257,8 @@ def lambda_handler(event, context):
     contact_id = event["contactId"]
 
     now = datetime.now(timezone.utc)
-    call_timestamp = now.isoformat()
+    timestamp = now.isoformat()
     current_epoch = int(time.time())
-    block_date = now.strftime("%Y-%m-%d")
 
     decision = "ALLOW"
     reason = "NORMAL_CALL"
@@ -263,6 +269,7 @@ def lambda_handler(event, context):
     )
 
     if "Item" in blocked_response:
+
         decision = "BLOCK"
         reason = "PERMANENTLY_BLOCKED"
 
@@ -275,101 +282,122 @@ def lambda_handler(event, context):
 
         temp_item = temp_response.get("Item")
 
-        if temp_item and int(temp_item["expiresAt"]) > current_epoch:
+        if (
+            temp_item
+            and int(temp_item["expiresAt"]) > current_epoch
+        ):
 
             decision = "BLOCK"
             reason = "TEMPORARILY_BLOCKED"
 
         else:
 
-            # 3. Check previous attempts within 10 minutes.
+            # 3. Check previous ALLOW attempts.
             ten_minutes_ago = (
                 now - timedelta(minutes=10)
             ).isoformat()
 
-            response = attempts_table.query(
-                KeyConditionExpression=(
-                    Key("callerNumber").eq(caller_number)
-                    & Key("callTimestamp").between(
-                        ten_minutes_ago,
-                        call_timestamp
-                    )
-                ),
-                Limit=3,
-                ScanIndexForward=False
+            previous_calls = count_previous_allowed_calls(
+                caller_number,
+                ten_minutes_ago,
+                timestamp
             )
-
-            previous_calls = response["Count"]
 
             if previous_calls >= 3:
 
                 decision = "BLOCK"
                 reason = "FREQUENCY_THRESHOLD"
 
-                # 4. Atomically increment daily block count.
-                stats_response = stats_table.update_item(
-                    Key={
-                        "callerNumber": caller_number,
-                        "blockDate": block_date
-                    },
-                    UpdateExpression=(
-                        "ADD temporaryBlockCount :one"
-                    ),
-                    ExpressionAttributeValues={
-                        ":one": 1
-                    },
-                    ReturnValues="UPDATED_NEW"
-                )
+                # 4. Create/update temporary block
+                # and increment cumulative counter.
+                try:
 
-                daily_count = int(
-                    stats_response["Attributes"][
-                        "temporaryBlockCount"
-                    ]
-                )
-
-                if daily_count >= 3:
-
-                    # 5. Permanently block caller.
-                    blocked_table.put_item(
-                        Item={
-                            "callerNumber": caller_number,
-                            "reason": (
-                                "Three temporary blocks "
-                                "within one day"
+                    response = temporary_table.update_item(
+                        Key={
+                            "callerNumber": caller_number
+                        },
+                        UpdateExpression=(
+                            "SET expiresAt = :expiry, "
+                            "#reason = :reason "
+                            "ADD temporaryBlockCount :one"
+                        ),
+                        ConditionExpression=(
+                            "attribute_not_exists(expiresAt) "
+                            "OR expiresAt <= :now"
+                        ),
+                        ExpressionAttributeNames={
+                            "#reason": "reason"
+                        },
+                        ExpressionAttributeValues={
+                            ":expiry": current_epoch + 3600,
+                            ":now": current_epoch,
+                            ":reason": (
+                                "Repeated calls within 10 minutes"
                             ),
-                            "blockedAt": call_timestamp,
-                            "dailyBlockCount": daily_count
-                        }
+                            ":one": 1
+                        },
+                        ReturnValues="UPDATED_NEW"
                     )
 
-                    reason = "PERMANENTLY_BLOCKED"
-
-                else:
-
-                    # 6. Create a one-hour temporary block.
-                    expires_at = current_epoch + 3600
-
-                    temporary_table.put_item(
-                        Item={
-                            "callerNumber": caller_number,
-                            "expiresAt": expires_at,
-                            "reason": "Repeated calls within 10 minutes"
-                        }
+                    block_count = int(
+                        response["Attributes"][
+                            "temporaryBlockCount"
+                        ]
                     )
 
-    # 7. Record the current attempt.
+                    # 5. Permanently block after third event.
+                    if block_count >= 3:
+
+                        try:
+
+                            blocked_table.put_item(
+                                Item={
+                                    "callerNumber": caller_number,
+                                    "reason": (
+                                        "Three temporary blocks"
+                                    ),
+                                    "blockedAt": timestamp,
+                                    "temporaryBlockCount": block_count
+                                },
+                                ConditionExpression=(
+                                    "attribute_not_exists(callerNumber)"
+                                )
+                            )
+
+                        except ClientError as error:
+
+                            if error.response["Error"]["Code"] != (
+                                "ConditionalCheckFailedException"
+                            ):
+                                raise
+
+                        reason = "PERMANENTLY_BLOCKED"
+
+                except ClientError as error:
+
+                    if error.response["Error"]["Code"] == (
+                        "ConditionalCheckFailedException"
+                    ):
+
+                        # Another request created an active block.
+                        reason = "TEMPORARILY_BLOCKED"
+
+                    else:
+                        raise
+
+    # 6. Record the current attempt.
     attempts_table.put_item(
         Item={
             "callerNumber": caller_number,
-            "callTimestamp": call_timestamp,
+            "callTimestamp": timestamp,
             "contactId": contact_id,
             "decision": decision
         }
     )
 
-    print(f"Caller: {caller_number}")
-    print(f"Decision: {decision}")
-    print(f"Reason: {reason}")
+    print("Caller:", caller_number)
+    print("Decision:", decision)
+    print("Reason:", reason)
 
     return {
         "statusCode": 200,
@@ -382,29 +410,31 @@ def lambda_handler(event, context):
     }
 ```
 
-**Implementation note:** This is the updated single-invocation logic. For production concurrency safety, the permanent-block transition should also use a conditional write or transaction so simultaneous threshold events cannot create conflicting decisions. The three-event counter must be incremented only once per new temporary-block event.
+### Implementation Notes
+
+- Only previous ALLOW attempts are counted toward the frequency threshold.
+- Attempts during an active temporary block do not increment the temporary-block counter.
+- The conditional DynamoDB update prevents concurrent requests from creating multiple temporary-block events while the same block is active.
+- The third temporary-block event creates a permanent block.
+- The code assumes sequential processing of caller events for accurate frequency decisions. Production deployment should additionally implement idempotency and atomic handling of the counter and permanent-block transition.
 
 ---
 
 # Phase 2: Call Analytics Processing
 
-## Problem
-
-Call Trace Records contain useful information about contact lifecycle events, but raw records need to be processed to extract meaningful call metrics.
-
 ## Solution
 
 Implemented an event-driven analytics pipeline using Amazon Kinesis Data Streams, AWS Lambda, and DynamoDB.
 
-The pipeline consumes CTR records, extracts relevant timestamps, calculates call-duration metrics, and persists the processed information.
+The pipeline consumes CTR records, extracts relevant timestamps, calculates call durations, and stores the processed analytics.
 
-### AWS Components
+## AWS Components
 
 | Service | Responsibility |
 |---|---|
-| Amazon Kinesis Data Streams | Ingests and retains CTR records |
-| AWS Lambda | Consumes and processes incoming records |
-| Amazon DynamoDB | Stores processed call analytics |
+| Amazon Kinesis Data Streams | Ingests CTR records |
+| AWS Lambda | Processes incoming records |
+| Amazon DynamoDB | Stores call analytics |
 | Python / Boto3 | Generates and publishes test records |
 
 ### 1. Kinesis Data Stream
@@ -418,11 +448,9 @@ The pipeline consumes CTR records, extracts relevant timestamps, calculates call
 | Partition key | Contact ID |
 | Payload format | JSON |
 
-The Contact ID is used as the partition key to distribute records across Kinesis shards.
-
 ### 2. CTR Data Ingestion
 
-A Python producer script, `send_kinesis_test.py`, publishes simulated CTR records to Kinesis through the `PutRecords` API.
+A Python producer script, `send_kinesis_test.py`, publishes simulated CTR records using the Kinesis `PutRecords` API.
 
 Example payload:
 
@@ -436,61 +464,7 @@ Example payload:
 }
 ```
 
-#### Producer Script: `send_kinesis_test.py`
-
-The script creates two simulated CTR records and publishes them in one `PutRecords` request.
-
-It uses the Contact ID as the Kinesis partition key and prints the publishing result for each record.
-
-```python
-import boto3
-import json
-
-kinesis = boto3.client(
-    "kinesis",
-    region_name="ap-southeast-2"
-)
-
-records = [
-    {
-        "ContactId": "CONTACT-3001",
-        "InitiationTimestamp": "2026-12-31T10:00:00Z",
-        "ConnectedToSystemTimestamp": "2026-12-31T10:00:05Z",
-        "DisconnectTimestamp": "2026-12-31T10:02:05Z",
-        "DisconnectReason": "CUSTOMER_DISCONNECT"
-    },
-    {
-        "ContactId": "CONTACT-4001",
-        "InitiationTimestamp": "2026-12-31T11:00:00Z",
-        "ConnectedToSystemTimestamp": "2026-12-31T11:00:15Z",
-        "DisconnectTimestamp": "2026-12-31T11:03:15Z",
-        "DisconnectReason": "CUSTOMER_DISCONNECT"
-    }
-]
-
-response = kinesis.put_records(
-    StreamName="CallAnalyticsStream",
-    Records=[
-        {
-            "Data": json.dumps(record),
-            "PartitionKey": record["ContactId"]
-        }
-        for record in records
-    ]
-)
-
-print("Records submitted:", len(records))
-print("Records failed:", response["FailedRecordCount"])
-
-for index, result in enumerate(response["Records"]):
-    print(
-        records[index]["ContactId"],
-        "->",
-        result.get("SequenceNumber", result.get("ErrorCode"))
-    )
-
-print("\nKinesis publishing test completed.")
-```
+The producer publishes multiple records in a single request, using Contact ID as the partition key.
 
 ### 3. Lambda-Based Processing
 
@@ -498,18 +472,18 @@ print("\nKinesis publishing test completed.")
 
 An event source mapping connects the Lambda function to the Kinesis stream.
 
-The Lambda function performs the following operations:
+Processing steps:
 
-1. Reads records delivered from Kinesis.
-2. Decodes Base64-encoded record payloads.
-3. Parses the CTR JSON data.
-4. Extracts the contact ID and relevant timestamps.
+1. Reads Kinesis records.
+2. Decodes Base64-encoded payloads.
+3. Parses CTR JSON.
+4. Extracts contact ID and timestamps.
 5. Calculates total call duration.
 6. Calculates connected duration.
-7. Extracts the disconnect reason.
-8. Writes the processed analytics to DynamoDB.
+7. Extracts disconnect reason.
+8. Stores processed analytics in DynamoDB.
 
-#### Lambda Function: `CTRDurationAnalyzer`
+### Lambda Function: `CTRDurationAnalyzer`
 
 ```python
 import boto3
@@ -540,6 +514,9 @@ def lambda_handler(event, context):
             ctr["DisconnectTimestamp"].replace("Z", "+00:00")
         )
 
+        if end_time < start_time:
+            raise ValueError("Invalid CTR timestamps")
+
         total_duration = (
             end_time - start_time
         ).total_seconds()
@@ -553,6 +530,9 @@ def lambda_handler(event, context):
             connected_time = datetime.fromisoformat(
                 connected_timestamp.replace("Z", "+00:00")
             )
+
+            if connected_time < start_time or connected_time > end_time:
+                raise ValueError("Invalid connected timestamp")
 
             connected_duration = (
                 end_time - connected_time
@@ -601,7 +581,7 @@ Example:
 | Connected to system | 11:00:15 |
 | Call disconnected | 11:03:15 |
 
-Calculated output:
+Calculated results:
 
 | Metric | Value |
 |---|---:|
@@ -614,13 +594,6 @@ Calculated output:
 **Table:** `CallAnalytics`
 
 **Partition key:** `contactId` (String)
-
-| Attribute | Type | Description |
-|---|---|---|
-| contactId | String | Unique contact identifier |
-| totalDurationSeconds | Number | Total call duration |
-| connectedDurationSeconds | Number | Connected duration |
-| disconnectReason | String | Call disconnect reason |
 
 Example stored record:
 
@@ -637,100 +610,87 @@ Example stored record:
 
 # Phase 3: Supervisor Workspace Dashboard
 
-## Problem
-
-Although the spam detection and analytics workflows generate useful information, supervisors need a centralized view to monitor caller activity and make informed blocking decisions.
-
-Without a consolidated dashboard, reviewing permanently blocked callers and understanding their associated call patterns can require separate database investigations.
-
 ## Solution
 
-Implemented a Supervisor Workspace Dashboard that consolidates caller-blocking information and call-duration analytics.
+Implemented a centralized Supervisor Workspace Dashboard that consolidates permanent blocking information and call-duration analytics.
 
-The workspace provides supervisors with visibility into permanent blocking decisions and processed call records.
+The dashboard allows supervisors to review caller activity and manage permanent blocking decisions.
 
 ### Dashboard Capabilities
 
-**1. Permanently Blocked Callers**
+#### 1. Permanently Blocked Callers
 
-Displays information about callers automatically added to the permanent block list.
-
-The view includes:
+Displays:
 
 - Caller phone number.
 - Permanent block reason.
 - Blocked timestamp.
 - Number of temporary blocks that triggered permanent blocking.
-- Associated caller activity, where available.
 
-**2. Call Duration Analytics**
+#### 2. Call Duration Analytics
 
-Displays processed call analytics retrieved from the `CallAnalytics` DynamoDB table.
-
-The view includes:
+Displays processed analytics from the `CallAnalytics` table:
 
 - Contact ID.
-- Caller information, where associated with the contact.
 - Total call duration.
 - Connected duration.
 - Disconnect reason.
+- Associated caller information, where available.
 
-**3. Permanent Block Management**
+#### 3. Permanent Block Management
 
-Supervisors can review permanent blocking decisions and take action.
+Supervisors can:
 
-Available actions:
+- Review permanently blocked callers.
+- Keep callers permanently blocked.
+- Unblock callers when appropriate.
 
-- **Keep Blocked:** Retain the caller in the permanent block list.
-- **Unblock Caller:** Remove the caller from the permanent block list.
+### Supervisor Unblock Workflow
 
-When a supervisor unblocks a caller, the permanent block record is removed so that subsequent calls can undergo the normal spam detection process again.
+When a supervisor manually unblocks a caller:
 
-The historical caller attempts and daily block statistics are retained separately.
+1. Remove the caller's record from `BlockedCallers`.
+2. Reset `temporaryBlockCount` in `TemporaryBlocks` to zero.
+3. Set `expiresAt` to an expired value so the caller is not still temporarily blocked.
+4. Allow subsequent calls to undergo normal frequency evaluation.
+
+Historical call-attempt records and call analytics remain available.
+
+The unblock operation should be performed through an authorized backend operation with appropriate error handling and audit logging.
 
 ### Supervisor Workspace Data Sources
 
-| Dashboard View | DynamoDB Source |
+| Dashboard Information | DynamoDB Table |
 |---|---|
-| Permanently blocked callers | `BlockedCallers` |
-| Daily temporary-block history | `CallerBlockStats` |
+| Permanent block details | `BlockedCallers` |
+| Temporary block count | `TemporaryBlocks` |
 | Caller attempt history | `CallAttempts` |
-| Call-duration analytics | `CallAnalytics` |
+| Call duration analytics | `CallAnalytics` |
 
-The dashboard consolidates these data sources to provide a unified operational view.
-
-### Supervisor Workflow
-
-1. Supervisor opens the workspace dashboard.
-2. Reviews the permanently blocked caller list.
-3. Selects a caller to inspect the blocking reason and history.
-4. Reviews associated call analytics, where available.
-5. Decides whether to retain or remove the permanent restriction.
-6. The workspace updates the permanent block status accordingly.
-
-**Outcome:** Supervisors can monitor suspicious caller activity, understand the reasons behind permanent blocking, and manage caller restrictions without directly investigating individual DynamoDB tables.
+**Outcome:** Supervisors can monitor caller activity, review call analytics, and manage permanent restrictions through a single workspace.
 
 ---
 
 # Testing and Validation
 
-## Phase 1 – Spam Caller Detection
+## Phase 1 – Spam Detection
 
 Validated caller-frequency detection using simulated caller requests.
 
-Test scenarios included:
+Test scenarios:
 
-- Normal call attempts within the allowed threshold.
-- Repeated attempts exceeding the configured threshold.
-- One-hour temporary blocking behaviour.
-- Attempts during an active temporary block.
-- Daily temporary-block counter updates.
-- Automatic permanent blocking after three temporary-block events.
-- Existing permanent block checks.
+- Normal attempts within the allowed threshold.
+- Fourth attempt triggering temporary blocking.
+- One-hour temporary block expiry.
+- Repeated attempts during active temporary blocking.
+- Counter increment across separate temporary-block events.
+- Automatic permanent blocking after the third event.
+- Permanent block verification.
+- Supervisor unblock and counter reset.
 
-## Phase 2 – Call Analytics Testing
+## Phase 2 – Call Analytics
 
-Published multiple simulated CTR records to Amazon Kinesis Data Streams and verified that the Lambda function processed the records and stored call analytics in DynamoDB.
+Published simulated CTR records to Amazon Kinesis and verified Lambda processing and DynamoDB storage.
 
 ### DynamoDB Results
 
@@ -744,88 +704,75 @@ Published multiple simulated CTR records to Amazon Kinesis Data Streams and veri
 
 ### Verification
 
-- Successfully published five simulated CTR records to Kinesis.
-- Verified that Lambda decoded and processed the Kinesis records.
-- Confirmed that total and connected call durations were calculated.
-- Verified that processed analytics were stored in DynamoDB.
-- Confirmed that disconnect reasons were recorded for all five contacts.
+- Successfully published five simulated CTR records.
+- Verified Kinesis record consumption by Lambda.
+- Confirmed duration calculations.
+- Verified DynamoDB storage.
+- Confirmed disconnect reasons for all five contacts.
 
 **Result:** All five test records were successfully processed and verified in DynamoDB.
 
-The included `send_kinesis_test.py` script submits two sample records per execution. The five-record table represents combined test results, not a single execution.
+The producer script submits two records per execution. The five-record table represents combined test results.
 
-## Phase 3 – Supervisor Workspace Testing
+## Phase 3 – Supervisor Workspace
 
-Validated the supervisor dashboard and its associated caller-management capabilities.
+Validated:
 
-Test scenarios included:
-
-- Viewing permanently blocked caller details.
-- Reviewing temporary-block counts.
-- Accessing processed call-duration analytics.
-- Inspecting caller blocking reasons.
-- Retaining existing permanent blocks.
-- Unblocking a permanently blocked caller.
-- Verifying that an unblocked caller can undergo normal frequency evaluation again.
+- Permanently blocked caller visibility.
+- Temporary-block count visibility.
+- Call-duration analytics visibility.
+- Permanent block management.
+- Keep-blocked functionality.
+- Supervisor-initiated unblocking.
+- Counter reset following unblocking.
 
 ---
 
-# Failure and Recovery Validation
-
-Additional tests were performed to understand record publishing, consumption, and storage behaviour.
-
-- Verified successful Kinesis record submissions.
-- Investigated records across different shards using the Data Viewer.
-- Verified processed records in DynamoDB.
-- Examined duplicate contact IDs.
-- Observed Kinesis record retention after Lambda consumption.
-- Investigated the relationship between Kinesis sequence numbers and record retrieval.
-
-**Important observations:**
+# Important Technical Observations
 
 - Kinesis retains records independently of Lambda processing. Reading a record does not delete it from the stream.
-- DynamoDB `PutItem` with an existing partition key replaces the existing item unless conditional writes or update operations are used.
-- DynamoDB TTL deletion is asynchronous. Applications must check `expiresAt` to determine whether a temporary block is still active.
-- Daily temporary-block statistics must be stored independently of temporary-block records to preserve the count after TTL expiry.
+- DynamoDB `PutItem` replaces an existing item with the same primary key unless conditional writes are used.
+- DynamoDB TTL deletion is asynchronous. The application must check `expiresAt` before deciding whether a temporary block is active.
+- TTL is disabled on `TemporaryBlocks` to preserve the cumulative temporary-block counter.
+- Kinesis and Lambda processing must account for duplicate events and retries to prevent duplicate analytics or blocking operations.
 
 ---
 
 # Technology Stack
 
-- **Language:** Python
-- **Compute:** AWS Lambda
-- **Streaming:** Amazon Kinesis Data Streams
-- **Database:** Amazon DynamoDB
-- **AWS SDK:** Boto3
-- **Event Processing:** Kinesis Lambda Event Source Mapping
-- **Data Format:** JSON
-- **Workspace:** Supervisor Workspace Dashboard
-- **Architecture:** Event-driven, serverless processing
+| Category | Technologies |
+|---|---|
+| Language | Python |
+| Compute | AWS Lambda |
+| Streaming | Amazon Kinesis Data Streams |
+| Database | Amazon DynamoDB |
+| AWS SDK | Boto3 |
+| Event Processing | Kinesis Lambda Event Source Mapping |
+| Data Format | JSON |
+| Workspace | Supervisor Workspace Dashboard |
+| Architecture | Serverless, event-driven processing |
 
 ---
 
-# Integration Scope
+# Implementation Scope
 
-The solution consists of three capabilities:
+The solution consists of three integrated capabilities:
 
-1. Spam caller detection with rolling-window frequency evaluation, one-hour temporary blocking, and automatic permanent blocking.
-2. CTR-based call analytics processing using Kinesis Data Streams, Lambda, and DynamoDB.
-3. A Supervisor Workspace Dashboard for reviewing permanent blocks, monitoring call analytics, and managing caller restrictions.
+1. Caller-frequency detection with one-hour temporary blocking and automatic permanent blocking after three temporary-block events.
+2. CTR-based call analytics using Kinesis Data Streams, Lambda, and DynamoDB.
+3. A Supervisor Workspace Dashboard for monitoring blocked callers, reviewing call analytics, and managing permanent restrictions.
 
 The implementation uses simulated caller requests and Python-generated CTR records for validation.
 
-The supervisor workspace provides a consolidated operational view of the generated blocking and analytics data.
-
-Native Amazon Connect Contact Flow integration and live CTR streaming can be considered additional integration enhancements.
+Native Amazon Connect Contact Flow integration and live CTR streaming are separate integration enhancements.
 
 ---
 
 # AWS Resource Cleanup
 
-After completing implementation and testing:
+After testing:
 
-- Disable the Kinesis Lambda event source mapping when the analytics pipeline is no longer required.
+- Disable the Kinesis Lambda event source mapping when analytics processing is no longer required.
 - Delete the Kinesis Data Stream to avoid ongoing stream charges.
-- Review Lambda functions, DynamoDB tables, and other retained AWS resources for applicable charges.
-- Review TTL configuration and retained data requirements before deleting any tables.
-
+- Review retained Lambda functions and DynamoDB tables for applicable charges.
+- Review other AWS resources independently.
