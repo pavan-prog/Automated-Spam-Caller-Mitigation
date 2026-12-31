@@ -27,8 +27,8 @@ flowchart TB
         A["Incoming Caller Request"]
         B["SpamCallDetection Lambda"]
         C[("CallAttempts")]
-        D[("TemporaryBlocks<br/>1-hour expiry<br/>Cumulative block counter")]
-        E[("BlockedCallers<br/>Permanent blocks")]
+        D[("TemporaryBlocks<br/>(1-hour expiry<br/>Cumulative block counter)")]
+        E[("BlockedCallers<br/>(Permanent blocks)")]
         
         A --> B
         B <--> C
@@ -416,7 +416,7 @@ def lambda_handler(event, context):
 - Attempts during an active temporary block do not increment the temporary-block counter.
 - The conditional DynamoDB update prevents concurrent requests from creating multiple temporary-block events while the same block is active.
 - The third temporary-block event creates a permanent block.
-- The code assumes sequential processing of caller events for accurate frequency decisions. Production deployment should additionally implement idempotency and atomic handling of the counter and permanent-block transition.
+- The code assumes sequential processing of caller events for accurate frequency decisions.
 
 ---
 
