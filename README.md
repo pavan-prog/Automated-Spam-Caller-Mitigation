@@ -21,74 +21,55 @@ This solution addresses these challenges through three capabilities:
 ```mermaid
 flowchart LR
 
-    %% PHASE 1 - SPAM CALLER DETECTION
     subgraph P1["Phase 1 - Spam Caller Detection"]
         direction TB
-
         A["Incoming Caller Request"]
         B["SpamCallDetection Lambda"]
-
         C[("CallAttempts")]
-        D[("TemporaryBlocks<br/>1-hour expiry<br/>Cumulative block counter")]
-        E[("BlockedCallers<br/>Permanent blocks")]
-
-        F{"Blocking Decision"}
-        G["ALLOW"]
-        H["BLOCK"]
+        D[("TemporaryBlocks")]
+        E[("BlockedCallers")]
+        F["ALLOW / BLOCK"]
 
         A --> B
         B <--> C
         B <--> D
         B <--> E
         B --> F
-
-        F -->|Allowed| G
-        F -->|Blocked| H
     end
 
-    %% PHASE 2 - CALL ANALYTICS
     subgraph P2["Phase 2 - Call Analytics"]
         direction TB
+        G["CTR Records"]
+        H["Kinesis Data Streams"]
+        I["CTRDurationAnalyzer Lambda"]
+        J[("CallAnalytics")]
 
-        I["CTR Records"]
-        J["Kinesis Data Streams"]
-        K["CTRDurationAnalyzer Lambda"]
-        L[("CallAnalytics")]
-
-        I --> J
-        J --> K
-        K --> L
+        G --> H --> I --> J
     end
 
-    %% PHASE 3 - SUPERVISOR WORKSPACE
     subgraph P3["Phase 3 - Supervisor Workspace"]
         direction TB
+        K["Supervisor Dashboard"]
+        L["Blocked Caller Details"]
+        M["Call Duration Analytics"]
+        N["Keep Blocked / Unblock"]
 
-        M["Supervisor Dashboard"]
-
-        N["Blocked Caller Details"]
-        O["Call Duration Analytics"]
-
-        P{"Supervisor Action"}
-        Q["Keep Blocked"]
-        R["Unblock Caller"]
-
-        M --> N
-        M --> O
-        N --> P
-        P --> Q
-        P --> R
+        K --> L
+        K --> M
+        L --> N
     end
 
-    %% DATA FLOW TO SUPERVISOR DASHBOARD
-    D --> N
-    E --> N
-    L --> O
+    %% Phase ordering (layout only)
+    P1 ~~~ P2
+    P2 ~~~ P3
 
-    %% SUPERVISOR ACTIONS
-    Q --> E
-    R --> E
-    R --> D
+    %% Dashboard data sources
+    E --> L
+    J --> M
+
+    %% Supervisor actions
+    N --> E
+    N --> D
 ```
 
 
