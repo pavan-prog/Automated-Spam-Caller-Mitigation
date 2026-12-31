@@ -23,7 +23,8 @@ flowchart TB
         A["Incoming Caller Request"]
         B["Spam Detection Lambda"]
         C[("DynamoDB<br/>CallAttempts")]
-        D[("DynamoDB<br/>BlockedCallers(permanently blocked")]
+        D[("DynamoDB<br/>BlockedCallers
+        (permanently blocked")]
         E[("DynamoDB<br/>TemporaryBlocks")]
         F["ALLOW / BLOCK Decision"]
 
